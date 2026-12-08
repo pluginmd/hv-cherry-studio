@@ -1,4 +1,4 @@
-import { and, eq, or, sql } from 'drizzle-orm'
+import { and, eq, gte, inArray, lte, or, sql } from 'drizzle-orm'
 
 import { application } from '@application'
 import { notifyDataApiDataChange } from '@data/dataApiDataChange'
@@ -81,7 +81,10 @@ export class BrowserHistoryService {
     notifyDataApiDataChange([{ endpoint: '/browser-visits', kind: 'membership', dimension: 'search' }])
   }
 
-  list(query: ListBrowserVisitsQuery): { items: BrowserVisit[]; hasMore: boolean; nextCursor?: string } {
+  list(
+    query: ListBrowserVisitsQuery,
+    range?: { startTime?: number; endTime?: number }
+  ): { items: BrowserVisit[]; hasMore: boolean; nextCursor?: string } {
     const needle = query.search?.trim().toLowerCase()
     const ordering = keysetOrdering(browserVisitTable.visitedAt, browserVisitTable.id, { major: 'desc', tie: 'desc' })
     const cursor = decodeListCursor(query.cursor, asNumericKey, 'browser-history')
@@ -99,6 +102,8 @@ export class BrowserHistoryService {
       .where(
         and(
           cursor ? ordering.where(cursor) : undefined,
+          range?.startTime !== undefined ? gte(browserVisitTable.visitedAt, range.startTime) : undefined,
+          range?.endTime !== undefined ? lte(browserVisitTable.visitedAt, range.endTime) : undefined,
           needle
             ? or(
                 sql`instr(lower(${browserVisitTable.url}), ${needle}) > 0`,
@@ -122,6 +127,20 @@ export class BrowserHistoryService {
   delete(id: string): void {
     application.get('DbService').getDb().delete(browserVisitTable).where(eq(browserVisitTable.id, id)).run()
     notifyDataApiDataChange([{ endpoint: '/browser-visits', kind: 'membership' }])
+  }
+  deleteByIds(ids: string[]): number {
+    if (!ids.length) return 0
+    const service = application.get('DbService')
+    const deleted = service.withWriteTx(() => {
+      let total = 0
+      for (let i = 0; i < ids.length; i += 500) {
+        const chunk = ids.slice(i, i + 500)
+        total += service.getDb().delete(browserVisitTable).where(inArray(browserVisitTable.id, chunk)).run().changes
+      }
+      return total
+    })
+    if (deleted) notifyDataApiDataChange([{ endpoint: '/browser-visits', kind: 'membership' }])
+    return deleted
   }
   clear(): void {
     application.get('DbService').getDb().delete(browserVisitTable).run()

@@ -358,12 +358,17 @@ export class MainWindowService extends BaseService {
   private setupAgentWebviewSessions() {
     this.setupRestrictedWebviewSession(
       getWebviewPartition(WebviewSecurityProfile.AgentBrowser),
-      ({ url, resourceType }) => {
+      (details) => {
+        const { url, resourceType } = details
         if (url === 'about:blank') return true
         const protocol = new URL(url).protocol
         if (resourceType !== 'mainFrame' && ['data:', 'blob:', 'ws:', 'wss:'].includes(protocol)) return true
         normalizeBrowserUrl(url)
-        return true
+        try {
+          return application.get('BrowserSessionService').downloads.shouldAllowBeforeRequest(details)
+        } catch {
+          return true
+        }
       },
       undefined,
       true
