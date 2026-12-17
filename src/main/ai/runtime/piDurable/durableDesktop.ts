@@ -11,6 +11,7 @@ import { buildMcpToolWireId } from '@main/ai/mcp/mcpToolId'
 import { createCoordinatorTools } from '@main/ai/mcp/servers/coordinatorTools'
 import { listBuiltinToolPolicies } from '@main/ai/toolApproval/builtinToolPolicy'
 import { resolveKnowledgeBaseScope } from '@main/ai/utils/knowledgeScope'
+import { assertOutsideManagedStorageMutation } from '@main/services/file'
 import { autoDiscoverGitBash } from '@main/utils/commandResolver'
 import { getPathFromEnvironment, getShellEnv } from '@main/utils/shellEnv'
 import { buildAgentSessionTopicId } from '@shared/ai/agentSessionTopic'
@@ -24,6 +25,7 @@ import { prepareAgentSessionWorkspaceDirectory } from '../agentSessionWorkspace'
 import { TerminalTools, terminalToolSchemas } from '../terminal/TerminalTools'
 import type { AgentRuntimeConnectInput, AgentRuntimeEvent } from '../types'
 import { coordinatorReminderHooks } from './coordinatorReminderHooks'
+import { createDurableCoordinatorMcpAuthority } from './durableCoordinatorMcp'
 import {
   COORDINATOR_TOOLS_EXTENSION,
   coordinatorToolRuntimeName,
@@ -35,6 +37,7 @@ import { buildDurablePrompt, isCoordinatorSession } from './durablePrompt'
 import type { DurableToolPolicy } from './durableRootToolAuthority'
 import { type DurableSandbox, prepareDurableSandbox } from './durableSandbox'
 import { withDurableShellTimeout } from './durableShellTimeout'
+import { guardWorkspaceFileTools, isWorkspaceFileTool } from './durableWorkspaceWrites'
 import { capturePiConnectionSnapshot } from './piConnectionSignature'
 import { buildPiMcpToolName, isPiToolDisabled, resolvePiDisabledTools } from './piMcpExtension'
 import { loadPiSdk } from './piSdk'
@@ -232,6 +235,18 @@ export async function prepareDurableDesktop(
     }
     const registry = native.createRegistry()
     const coding = tools.createCodingTools({ images: await images.createNodePhotonImages() })
+    const workspaceAuthority =
+      durableRoot &&
+      !getCoordinatorRootThreadId &&
+      createDurableCoordinatorMcpAuthority(native, { root: durableRoot, policy: toolPolicy })
+    const guardWorkspaceTool = workspaceAuthority
+      ? guardWorkspaceFileTools(
+          cwd,
+          application.getPath('app.temp'),
+          workspaceAuthority.scope,
+          assertOutsideManagedStorageMutation
+        )
+      : undefined
     const loginPath = getPathFromEnvironment(env)
     // The prefix appends the login PATH inside the command, past the sandbox's own PATH.
     const commandPrefix = buildPiLoginPathPrefix(sandbox ? await sandbox.trustedPath(loginPath) : loginPath)
@@ -245,8 +260,19 @@ export async function prepareDurableDesktop(
     registry.install(
       native.defineExtension({
         ...coding,
+        ...(workspaceAuthority && {
+          hooks: [
+            ...(coding.hooks ?? []),
+            native.hook(native.ToolTask, {
+              beforeTool: (call, api, context) =>
+                isWorkspaceFileTool(call.name) ? workspaceAuthority.beforeTool(call, api, context) : undefined
+            })
+          ]
+        }),
         tools: [
-          ...(coding.tools ?? []).filter((tool) => tool.name !== 'bash'),
+          ...(coding.tools ?? [])
+            .filter((tool) => tool.name !== 'bash')
+            .map((tool) => (guardWorkspaceTool ? guardWorkspaceTool(tool) : tool)),
           bash,
           ...(process.platform === 'win32'
             ? [
