@@ -323,6 +323,7 @@ export function buildPathRegistry() {
     // Files / Notes / Knowledgebase / AI media variant cache
     'feature.ai.media_cache': path.join(appUserData, 'Cache', 'AiMedia'),
     'feature.files.data': path.join(appUserDataData, 'Files'),
+    'feature.browser.extensions_crx': path.join(appUserDataData, 'BrowserExtensionsCrx'),
     'feature.notes.data': path.join(appUserDataData, 'Notes'),
     'feature.knowledgebase.data': path.join(appUserDataData, 'KnowledgeBase'),
 

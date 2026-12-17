@@ -362,6 +362,7 @@ export class MainWindowService extends BaseService {
         const { url, resourceType } = details
         if (url === 'about:blank') return true
         const protocol = new URL(url).protocol
+        if (protocol === 'chrome-extension:') return this.isAllowedExtensionPopupUrl(url)
         if (resourceType !== 'mainFrame' && ['data:', 'blob:', 'ws:', 'wss:'].includes(protocol)) return true
         normalizeBrowserUrl(url)
         try {
@@ -436,6 +437,14 @@ export class MainWindowService extends BaseService {
     }
   }
 
+  private isAllowedExtensionPopupUrl(url: string): boolean {
+    try {
+      return application.get('BrowserSessionService').isAllowedExtensionPopupUrl(url)
+    } catch {
+      return false
+    }
+  }
+
   private setupWebviewSecurityProfiles(mainWindow: BrowserWindow) {
     const previewSession = session.fromPartition(HTML_ARTIFACT_PREVIEW_PARTITION)
     const agentBrowserSession = session.fromPartition(getWebviewPartition(WebviewSecurityProfile.AgentBrowser))
@@ -454,10 +463,14 @@ export class MainWindowService extends BaseService {
       }
       if (securityProfile === WebviewSecurityProfile.MiniApp) return
 
+      const isExtensionPopup =
+        securityProfile === WebviewSecurityProfile.AgentBrowser && this.isAllowedExtensionPopupUrl(params.src)
+
       if (
         (securityProfile === WebviewSecurityProfile.AgentBrowser &&
           params.src !== 'about:blank' &&
-          !this.isBrowserEntryUrl(params.src)) ||
+          !this.isBrowserEntryUrl(params.src) &&
+          !isExtensionPopup) ||
         (securityProfile === WebviewSecurityProfile.HtmlArtifactPreview &&
           !params.src.startsWith(HTML_ARTIFACT_PREVIEW_DATA_URL_PREFIX)) ||
         (securityProfile === WebviewSecurityProfile.AgentDevPreview && !isAllowedAgentDevPreviewEntryUrl(params.src)) ||
@@ -468,7 +481,7 @@ export class MainWindowService extends BaseService {
         return
       }
 
-      if (securityProfile === WebviewSecurityProfile.HtmlArtifactPreview) {
+      if (securityProfile === WebviewSecurityProfile.HtmlArtifactPreview || isExtensionPopup) {
         delete webPreferences.preload
       } else {
         webPreferences.preload = application.getPath('feature.webview.preload_file')

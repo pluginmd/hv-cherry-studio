@@ -705,6 +705,14 @@ export type MainPersistCacheSchema = {
   'browser.favicons': Record<string, string>
   'browser.history_migrated': boolean
   'browser.site_permissions': Record<string, Partial<Record<BrowserSitePermissionKey, 'allow' | 'block'>>>
+  'browser.extensions': Array<{
+    id: string
+    path: string
+    sourceType: 'unpacked' | 'crx'
+    crxArchivePath?: string
+    enabled: boolean
+    installedAt: number
+  }>
   // Last completed automatic-backup attempt (or manual backup) per backend.
   // AutoBackupService owns this restart-safe scheduling baseline.
   'backup.auto_sync.last_attempt_times': Record<AutoBackupType, number | null>
@@ -736,6 +744,7 @@ export const DefaultMainPersistCache: MainPersistCacheSchema = {
   'browser.favicons': {},
   'browser.history_migrated': false,
   'browser.site_permissions': {},
+  'browser.extensions': [],
   'backup.auto_sync.last_attempt_times': { webdav: null, s3: null, local: null, nutstore: null },
   'cherry_cloud.notification_cursors': {},
   'cherryin.models.last_attempt_at': null,

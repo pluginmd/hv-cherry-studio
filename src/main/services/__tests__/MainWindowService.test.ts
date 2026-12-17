@@ -25,7 +25,8 @@ const {
   agentBrowserSessionMock,
   agentArtifactSessionMock,
   sessionFromPartitionMock,
-  defaultSessionMock
+  defaultSessionMock,
+  browserSessionServiceMock
 } = vi.hoisted(() => {
   const createSessionMock = () => ({
     getUserAgent: vi.fn(() => 'CherryStudio/1.0 Electron/1.0 Browser/1.0'),
@@ -92,6 +93,9 @@ const {
   const prefChangeListeners: Array<() => void> = []
   const trayServiceMock = { state: 'created', isActivated: false }
   const getEdition = vi.fn<() => 'cn' | 'global'>(() => 'global')
+  const browserSessionServiceMock = {
+    isAllowedExtensionPopupUrl: vi.fn<(url: string) => boolean>(() => false)
+  }
   const applicationMock = {
     get startupPanel(): Electron.BrowserWindow | undefined {
       return undefined
@@ -118,6 +122,9 @@ const {
       if (name === 'WindowManager') {
         return windowManagerMock
       }
+      if (name === 'BrowserSessionService') {
+        return browserSessionServiceMock
+      }
       return createMockApplication().get(name)
     }),
     getPath: vi.fn((key: string, filename?: string) => (filename ? `/mock/${key}/${filename}` : `/mock/${key}`))
@@ -136,7 +143,8 @@ const {
     agentBrowserSessionMock,
     agentArtifactSessionMock,
     sessionFromPartitionMock,
-    defaultSessionMock
+    defaultSessionMock,
+    browserSessionServiceMock
   }
 })
 
@@ -826,6 +834,52 @@ describe('MainWindowService', () => {
       expect(event.preventDefault).toHaveBeenCalledTimes(1)
     })
 
+    it('permits enabled chrome-extension popups on AgentBrowser without a preload and rejects unapproved ones', () => {
+      ;(svc as any).setupWebviewSecurityProfiles(win)
+      const listener = win.webContents.on.mock.calls.find(([event]) => event === 'will-attach-webview')?.[1]
+      if (!listener) throw new Error('will-attach-webview listener was not registered')
+
+      browserSessionServiceMock.isAllowedExtensionPopupUrl.mockReturnValueOnce(true)
+      const allowedEvent = { preventDefault: vi.fn() }
+      const allowedPrefs = {
+        allowRunningInsecureContent: true,
+        contextIsolation: false,
+        nodeIntegration: true,
+        nodeIntegrationInSubFrames: true,
+        preload: '/unsafe/preload.js',
+        safeDialogs: false,
+        sandbox: false,
+        webSecurity: false
+      }
+      listener(allowedEvent, allowedPrefs, {
+        partition: getWebviewPartition(WebviewSecurityProfile.AgentBrowser),
+        src: 'chrome-extension://abcdefghijklmnopabcdefghijklmnop/popup.html'
+      })
+      expect(allowedEvent.preventDefault).not.toHaveBeenCalled()
+      expect(allowedPrefs).toEqual({
+        allowRunningInsecureContent: false,
+        contextIsolation: true,
+        enableBlinkFeatures: 'WebMCP',
+        nodeIntegration: false,
+        nodeIntegrationInSubFrames: false,
+        safeDialogs: true,
+        sandbox: true,
+        webSecurity: true
+      })
+
+      browserSessionServiceMock.isAllowedExtensionPopupUrl.mockReturnValueOnce(false)
+      const blockedEvent = { preventDefault: vi.fn() }
+      listener(
+        blockedEvent,
+        {},
+        {
+          partition: getWebviewPartition(WebviewSecurityProfile.AgentBrowser),
+          src: 'chrome-extension://disabledextensiondisabledextension/popup.html'
+        }
+      )
+      expect(blockedEvent.preventDefault).toHaveBeenCalledTimes(1)
+    })
+
     it.each([WebviewSecurityProfile.AgentDevPreview, WebviewSecurityProfile.AgentHtmlArtifact])(
       'keeps the narrow annotation preload for the %s profile',
       (securityProfile) => {
@@ -988,9 +1042,14 @@ describe('MainWindowService', () => {
         'file:///etc/passwd',
         'javascript:alert(1)',
         'data:text/html,secret',
-        'https://user:pass@example.com/'
+        'https://user:pass@example.com/',
+        'chrome-extension://disabledextensiondisabledextension/popup.html'
       ])
         await expect(dispatch(url)).resolves.toEqual({ cancel: true })
+      browserSessionServiceMock.isAllowedExtensionPopupUrl.mockReturnValueOnce(true)
+      await expect(dispatch('chrome-extension://abcdefghijklmnopabcdefghijklmnop/popup.html')).resolves.toEqual({
+        cancel: false
+      })
       await expect(dispatch('blob:https://example.com/fixture', 'image')).resolves.toEqual({ cancel: false })
       expect(agentBrowserSessionMock.setPermissionCheckHandler.mock.calls[0][0]()).toBe(false)
       expect(agentBrowserSessionMock.on.mock.calls.some(([event]) => event === 'will-download')).toBe(false)

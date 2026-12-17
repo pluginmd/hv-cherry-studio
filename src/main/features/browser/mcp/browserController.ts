@@ -1,5 +1,6 @@
 import type { BrowserDownloadManager } from '../download/BrowserDownloadManager'
 import type { NativeBrowserHistoryBridge } from '../history/NativeBrowserHistoryBridge'
+import type { BrowserPasswordManager } from '../passwords/BrowserPasswordManager'
 import type { BrowserPageController } from './BrowserPageController'
 import type { CdpBrowserController } from './controller'
 
@@ -12,6 +13,7 @@ export type BrowserController = Pick<
     readonly signal?: AbortSignal
     getDownloadManager?: () => BrowserDownloadManager
     getHistoryBridge?: () => NativeBrowserHistoryBridge
+    getPasswordManager?: () => BrowserPasswordManager
     takeHostEvents?: (tabId: string) => Record<string, unknown>
     assertAvailable?: () => void
     beginTool?: (signal: AbortSignal) => void
