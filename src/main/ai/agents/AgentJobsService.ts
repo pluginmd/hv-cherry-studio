@@ -51,6 +51,7 @@ import {
 } from './heartbeatSchedule'
 import { savePaPlan } from './paSchedulePlans'
 import { recoverPaPlans, syncRecoveredProjectPlans, updateProjectPlanTimersTx } from './paScheduleRecovery'
+import { readManagedScheduleTx, requireScheduledScopeTx } from './paScheduleRuns'
 
 const logger = loggerService.withContext('AgentJobsService')
 
@@ -330,6 +331,8 @@ export class AgentJobsService extends BaseService {
   }
 
   readonly isPaSchedulingEnabled = isPaSchedulingEnabled
+  readonly readManagedScheduleTx = readManagedScheduleTx
+  readonly requireScheduledScopeTx = requireScheduledScopeTx
   readonly updateProjectPlanTimersTx = updateProjectPlanTimersTx
   readonly syncRecoveredProjectPlans = syncRecoveredProjectPlans
 
