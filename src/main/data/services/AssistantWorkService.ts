@@ -289,7 +289,12 @@ class AssistantWorkService {
     )
   }
 
-  listCurrent(owner: string, db: DbOrTx = application.get('DbService').getDb(), workspaceId?: string) {
+  listCurrent(
+    owner: string,
+    db: DbOrTx = application.get('DbService').getDb(),
+    workspaceId?: string,
+    scheduled?: { sourceId: string; parentDeliveryId?: string }
+  ) {
     return db
       .select({
         work: works,
@@ -307,7 +312,15 @@ class AssistantWorkService {
             sql`CASE WHEN ${works.parentDeliveryId} IS NULL THEN ${works.sourceId} ELSE ${parentWork.sourceId} END`
           ),
           eq(workSource.sessionId, sql`coalesce(${parentWork.ownerSessionId},${works.ownerSessionId})`),
-          sql`json_type(${workSource.data},'$.managedScheduleRunId') IS NULL`
+          scheduled
+            ? and(
+                eq(workSource.id, scheduled.sourceId),
+                sql`json_type(${workSource.data},'$.managedScheduleRunId') = 'text'`,
+                scheduled.parentDeliveryId
+                  ? eq(works.parentDeliveryId, scheduled.parentDeliveryId)
+                  : isNull(works.parentDeliveryId)
+              )
+            : sql`json_type(${workSource.data},'$.managedScheduleRunId') IS NULL`
         )
       )
       .leftJoin(projects, eq(projects.workspaceId, works.workspaceId))
