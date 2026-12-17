@@ -2,7 +2,7 @@ import { and, asc, count, desc, eq, inArray, lte, notInArray, type SQL, sql } fr
 
 import { application } from '@application'
 import { type InsertJobFileRefRow, jobFileRefTable } from '@data/db/schemas/fileRelations'
-import { type InsertJobRow, type JobRow, jobTable } from '@data/db/schemas/job'
+import { type InsertJobRow, type JobRow, jobScheduleTable, jobTable } from '@data/db/schemas/job'
 import { defaultHandlersFor, withSqliteErrors } from '@data/db/sqliteErrors'
 import type { DbOrTx } from '@data/db/types'
 import { timestampToISO } from '@data/services/utils/rowMappers'
@@ -15,11 +15,26 @@ import {
   type JobStatus,
   TERMINAL_JOB_STATUSES
 } from '@shared/data/api/schemas/jobs'
+import { PA_PLAN_METADATA_KEY } from '@shared/data/api/schemas/paSchedules'
 
 const logger = loggerService.withContext('JobService')
 
+function ordinaryJobCondition(): SQL {
+  return sql`(
+    ${jobTable.type} != 'agent.task' OR (
+      json_type(${jobTable.input}, '$.paPlanId') IS NULL AND
+      NOT EXISTS (
+        SELECT 1 FROM ${jobScheduleTable}
+        WHERE ${jobScheduleTable.id} = ${jobTable.scheduleId}
+          AND json_type(${jobScheduleTable.metadata}, ${'$.' + PA_PLAN_METADATA_KEY}) IS NOT NULL
+      )
+    )
+  )`
+}
+
 export interface JobListFilter {
   status?: JobStatus[]
+  ordinaryOnly?: boolean
   queue?: string
   /** Single type (`eq`) or a set (`inArray`). An empty array means "no filter" (matches the `status` convention). */
   type?: string | string[]
@@ -88,6 +103,7 @@ export class JobService {
    */
   private listConditions(filter: Omit<JobListFilter, 'limit' | 'offset'>): SQL[] {
     const conditions: SQL[] = []
+    if (filter.ordinaryOnly) conditions.push(ordinaryJobCondition())
     if (filter.status?.length) conditions.push(inArray(jobTable.status, filter.status))
     if (filter.queue) conditions.push(eq(jobTable.queue, filter.queue))
     if (Array.isArray(filter.type)) {
@@ -144,12 +160,16 @@ export class JobService {
     return r?.count ?? 0
   }
 
-  getById(id: string): JobSnapshot | null {
-    return this.getByIdTx(this.getDb(), id)
+  getById(id: string, ordinaryOnly = false): JobSnapshot | null {
+    return this.getByIdTx(this.getDb(), id, ordinaryOnly)
   }
 
-  getByIdTx(tx: DbOrTx, id: string): JobSnapshot | null {
-    const [row] = tx.select().from(jobTable).where(eq(jobTable.id, id)).limit(1).all()
+  getByIdTx(tx: DbOrTx, id: string, ordinaryOnly = false): JobSnapshot | null {
+    const row = tx
+      .select()
+      .from(jobTable)
+      .where(and(eq(jobTable.id, id), ordinaryOnly ? ordinaryJobCondition() : undefined))
+      .get()
     return row ? this.rowToSnapshot(row) : null
   }
 

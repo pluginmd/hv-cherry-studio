@@ -3,6 +3,7 @@ import { eq } from 'drizzle-orm'
 import { describe, expect, it } from 'vitest'
 
 import { agentHandlers } from '@data/api/handlers/agents'
+import { jobHandlers } from '@data/api/handlers/jobs'
 import { agentTable } from '@data/db/schemas/agent'
 import { agentWorkspaceTable } from '@data/db/schemas/agentWorkspace'
 import { jobScheduleTable, jobTable } from '@data/db/schemas/job'
@@ -14,6 +15,11 @@ import {
 import { agentTaskService } from '@data/services/AgentTaskService'
 import { jobScheduleService } from '@data/services/JobScheduleService'
 import { jobService } from '@data/services/JobService'
+import {
+  getTask as remoteTask,
+  listTaskRuns as remoteRuns,
+  listTasks as remoteTasks
+} from '@main/services/remoteAccess/agentTaskQueries'
 
 describe('AgentTaskService active-Agent read contract', () => {
   const dbh = setupTestDatabase()
@@ -68,6 +74,28 @@ describe('AgentTaskService active-Agent read contract', () => {
       agentTaskRunService.recordOutcomeTx(tx, agentTaskRunFactsFromJob(job)!, agentTaskRunOutcomeFromJob(job))
     )
   }
+
+  it('hides managed jobs and tasks before desktop and remote pagination even with a malformed marker', async () => {
+    seedAgent('owner')
+    const ordinary = seedTask('ordinary', 'owner')
+    const managed = seedTask('managed', 'owner')
+    jobScheduleService.update(managed, { metadata: { paPlan: null } })
+    seedJob(ordinary, 'ordinary-job', { createdAt: 1000 })
+    seedJob(managed, 'managed-job', { createdAt: 2000 })
+    seedJob(managed, 'detached-job', { createdAt: 3000, scheduleId: null, input: { paPlanId: managed } })
+    reconcileRuns()
+
+    expect(agentTaskService.queryTasks({ limit: 1 })).toMatchObject({ tasks: [{ id: ordinary }], total: 1 })
+    expect(agentTaskService.getTask('owner', managed)).toBeNull()
+    expect(agentTaskService.getTaskLogs(managed)).toEqual({ logs: [], total: 0 })
+    expect(remoteTasks({ limit: 1 }).items.map(({ taskId }) => taskId)).toEqual([ordinary])
+    expect(() => remoteTask(managed)).toThrow('Task not found')
+    expect(() => remoteRuns({ taskId: managed })).toThrow()
+    expect(await jobHandlers['/jobs'].GET({ query: { limit: 1 } })).toMatchObject([{ id: 'ordinary-job' }])
+    for (const id of ['managed-job', 'detached-job']) {
+      await expect(jobHandlers['/jobs/:id'].GET({ params: { id } })).rejects.toThrow()
+    }
+  })
 
   it('retains actual execution facts through queueing, cancellation request and terminal settlement', () => {
     seedAgent('owner')

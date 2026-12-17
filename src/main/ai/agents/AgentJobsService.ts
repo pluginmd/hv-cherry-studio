@@ -26,9 +26,11 @@ import {
   AgentSessionWorkspaceSourceSchema
 } from '@shared/data/api/schemas/agentWorkspaces'
 import { triggersEqual, type JobScheduleSnapshot, type UpdateJobScheduleDto } from '@shared/data/api/schemas/jobs'
+import { isPaPlanMetadata, type PlanCardData, type PlanInput } from '@shared/data/api/schemas/paSchedules'
 import type { AgentTaskForm, AgentTaskPatch, HeartbeatDocument, HeartbeatRunResult } from '@shared/ipc/schemas/ai'
 import { KeyedMutex } from '@shared/utils/async'
 
+import type { TrustedTurn } from '../agentSession/paAccess'
 import { agentArchiveWorkspaceJobHandler } from './agentArchiveWorkspaceJobHandler'
 import { agentDataDirectoryPath, assertAgentStorageDirectory } from './agentDataDirectory'
 import { agentTaskJobHandler, runManualFire } from './agentTaskJobHandler'
@@ -46,6 +48,7 @@ import {
   repairHeartbeatSchedules,
   syncHeartbeatSchedule
 } from './heartbeatSchedule'
+import { savePaPlan } from './paSchedulePlans'
 
 const logger = loggerService.withContext('AgentJobsService')
 
@@ -292,6 +295,11 @@ export class AgentJobsService extends BaseService {
     this.repairPending = false
     const settled = await this.inFlightWork.drain()
     if (!settled) logger.warn('Stopped with schedule work still in flight past the drain deadline')
+  }
+
+  savePlan(origin: TrustedTurn, input: PlanInput): PlanCardData {
+    this.assertHeartbeatAvailable()
+    return savePaPlan(origin, input)
   }
 
   createTask(agentId: string, form: AgentTaskForm): ScheduledTaskEntity {
@@ -588,7 +596,7 @@ export class AgentJobsService extends BaseService {
     if (!agentService.agentExists(params.agentId)) return false
     const bound = application.get('DbService').withWriteTx((tx) => {
       const snapshot = jobScheduleService.getByIdTx(tx, params.scheduleId)
-      if (!snapshot || snapshot.type !== AGENT_TASK_TYPE) return false
+      if (!snapshot || snapshot.type !== AGENT_TASK_TYPE || isPaPlanMetadata(snapshot.metadata)) return false
       const template = readAgentTaskJobInputTemplate(snapshot.jobInputTemplate)
       const reuse = readTaskSessionReuse(snapshot.metadata)
       if (

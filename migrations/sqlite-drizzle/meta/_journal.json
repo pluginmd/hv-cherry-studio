@@ -462,6 +462,13 @@
       "when": 1797503524461,
       "tag": "0065_pa_project_assignments",
       "breakpoints": true
+    },
+    {
+      "idx": 66,
+      "version": "6",
+      "when": 1797509269921,
+      "tag": "0066_pa_managed_plans",
+      "breakpoints": true
     }
   ],
   "version": "7"

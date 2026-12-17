@@ -239,7 +239,55 @@ export function taskReadModelEffects(
   ]
 }
 
+export type ManagedTaskRunKey = { revision: number; scheduledAt: number } | { operationId: string }
+
 export class AgentTaskRunService {
+  getManagedRunTx(tx: DbOrTx, runId: string): AgentTaskRunRow | null {
+    return (
+      tx
+        .select()
+        .from(agentTaskRunTable)
+        .where(and(eq(agentTaskRunTable.id, runId), isNotNull(agentTaskRunTable.planRevision)))
+        .get() ?? null
+    )
+  }
+
+  findManagedRunIdTx(tx: DbOrTx, taskId: string, key: ManagedTaskRunKey): string | null {
+    const occurrence =
+      'operationId' in key
+        ? and(isNotNull(agentTaskRunTable.planRevision), eq(agentTaskRunTable.operationId, key.operationId))
+        : and(
+            eq(agentTaskRunTable.planRevision, key.revision),
+            eq(agentTaskRunTable.scheduledAt, key.scheduledAt),
+            isNull(agentTaskRunTable.operationId)
+          )
+    return (
+      tx
+        .select({ id: agentTaskRunTable.id })
+        .from(agentTaskRunTable)
+        .where(and(eq(agentTaskRunTable.taskId, taskId), occurrence))
+        .get()?.id ?? null
+    )
+  }
+
+  recordManagedQueuedTx(
+    tx: DbOrTx,
+    facts: AgentTaskRunJobFacts,
+    plan: { revision: number; operation?: { id: string; kind: 'initialize' | 'manual' }; workRef?: string }
+  ): void {
+    tx.insert(agentTaskRunTable)
+      .values({
+        ...facts,
+        id: facts.jobId,
+        status: 'queued',
+        planRevision: plan.revision,
+        operationId: plan.operation?.id,
+        operationKind: plan.operation?.kind,
+        workRef: plan.workRef
+      })
+      .run()
+  }
+
   /** Record an enqueued run. A job that already has a record keeps it. */
   recordQueuedTx(tx: DbOrTx, facts: AgentTaskRunJobFacts): void {
     tx.insert(agentTaskRunTable)
@@ -556,6 +604,7 @@ export class AgentTaskRunService {
         and(
           eq(jobTable.type, AGENT_TASK_TYPE),
           isNotNull(jobTable.scheduleId),
+          isNull(agentTaskRunTable.planRevision),
           or(isNull(agentTaskRunTable.id), inArray(agentTaskRunTable.status, [...ACTIVE_AGENT_TASK_RUN_STATUSES]))
         )
       )
@@ -581,6 +630,7 @@ export class AgentTaskRunService {
         and(
           inArray(agentTaskRunTable.status, [...ACTIVE_AGENT_TASK_RUN_STATUSES]),
           isNotNull(agentTaskRunTable.jobId),
+          isNull(agentTaskRunTable.planRevision),
           notExists(tx.select({ id: jobTable.id }).from(jobTable).where(eq(jobTable.id, agentTaskRunTable.jobId)))
         )
       )
