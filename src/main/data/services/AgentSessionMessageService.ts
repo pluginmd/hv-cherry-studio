@@ -4154,6 +4154,7 @@ export class AgentSessionMessageService {
       senderMessageId: string
       receiverSessionId: string
       receiverPurpose: 'worker' | 'ordinary'
+      checkoutIdentity?: string
       parentId?: string
     } & DeliveryPayload
   ) {
@@ -4167,7 +4168,7 @@ export class AgentSessionMessageService {
         replyPolicy: 'completion',
         parts: this.normalizeDeliveryParts(input)
       },
-      { purpose: input.receiverPurpose, parentId: input.parentId }
+      { purpose: input.receiverPurpose, parentId: input.parentId, checkoutIdentity: input.checkoutIdentity }
     )
   }
 
@@ -4280,7 +4281,7 @@ export class AgentSessionMessageService {
       scheduledRun?: AgentSessionScheduledRun
     },
     coordinator?: { parentId?: string } & (
-      | { purpose: 'worker' | 'ordinary' }
+      | { purpose: 'worker' | 'ordinary'; checkoutIdentity?: string }
       | { purpose: 'coordinator'; inReplyTo?: string; projectEvent?: AgentSessionDeliveryEnvelope['projectEvent'] }
     )
   ): AgentSessionMessageEntity {
@@ -4351,6 +4352,9 @@ export class AgentSessionMessageService {
     const delivery: AgentSessionDeliveryEnvelope = {
       version: 1,
       ...(coordinator && { coordinated: true as const }),
+      ...(coordinator &&
+        coordinator.purpose !== 'coordinator' &&
+        coordinator.checkoutIdentity && { checkoutIdentity: coordinator.checkoutIdentity }),
       ...(notice?.projectEvent && { projectEvent: notice.projectEvent }),
       ...(input.delegation ? { delegation: true } : {}),
       ...(input.scheduledRun ? { scheduledRun: input.scheduledRun } : {}),
