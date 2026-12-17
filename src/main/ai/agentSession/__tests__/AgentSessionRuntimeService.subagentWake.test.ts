@@ -64,7 +64,9 @@ vi.mock('@main/services/TopicNamingService', () => ({
 vi.mock('@application', () => ({
   application: {
     get: (name: string) =>
-      name === 'RuntimeActivityService' ? defaultServiceInstances[name] : mocks.applicationGet(name)
+      name === 'RuntimeActivityService' || name === 'DbService'
+        ? defaultServiceInstances[name]
+        : mocks.applicationGet(name)
   }
 }))
 

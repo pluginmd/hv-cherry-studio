@@ -16,6 +16,7 @@ import {
 import { jobScheduleService } from '@data/services/JobScheduleService'
 import { jobService } from '@data/services/JobService'
 import { loggerService } from '@logger'
+import { isPaSchedulingEnabled } from '@main/ai/agents/paScheduleAvailability'
 import { createInFlightWorkTracker } from '@main/core/concurrency/inFlightWork'
 import { BaseService, DependsOn, type Disposable, Injectable, Phase, ServicePhase } from '@main/core/lifecycle'
 import { isHeartbeatEnabled } from '@shared/ai/agentHeartbeat'
@@ -49,6 +50,7 @@ import {
   syncHeartbeatSchedule
 } from './heartbeatSchedule'
 import { savePaPlan } from './paSchedulePlans'
+import { recoverPaPlans, syncRecoveredProjectPlans, updateProjectPlanTimersTx } from './paScheduleRecovery'
 
 const logger = loggerService.withContext('AgentJobsService')
 
@@ -239,8 +241,29 @@ export class AgentJobsService extends BaseService {
   }
 
   protected override onAllReady(): void {
+    if (isPaSchedulingEnabled()) this.watchManagedPlans()
     this.reconcileRunAudit()
     this.registerRunRetention()
+    this.scheduleHeartbeatRepair()
+  }
+
+  private watchManagedPlans(): void {
+    const power = application.getExisting('PowerService')
+    if (power?.onSuspend)
+      this.registerDisposable(power.onSuspend(() => application.get('JobManager').setOwnedSchedulePowerSuspended(true)))
+    if (power?.onResume)
+      this.registerDisposable(
+        power.onResume(() => {
+          application.get('JobManager').setOwnedSchedulePowerSuspended(false)
+          this.recoverManagedPlans()
+        })
+      )
+    const recovered = setInterval(() => this.recoverManagedPlans(), 60_000)
+    recovered.unref()
+    this.registerDisposable(() => clearInterval(recovered))
+  }
+
+  private scheduleHeartbeatRepair(): void {
     // Startup repair pass for migrated rows and producer-less agents (#19203) —
     // scheduled, not run: onAllReady is fire-and-forget for the framework.
     const handle = setTimeout(() => {
@@ -248,6 +271,15 @@ export class AgentJobsService extends BaseService {
       this.repairHeartbeats()
     }, STARTUP_REPAIR_QUIET_WINDOW_MS)
     this.registerDisposable(() => clearTimeout(handle))
+  }
+
+  private recoverManagedPlans(): void {
+    if (this.isShuttingDown || this.pauseHolds.size > 0) return
+    try {
+      recoverPaPlans()
+    } catch (error) {
+      logger.warn('Managed plan recovery deferred to the next pass', error as Error)
+    }
   }
 
   /** Repair audit records whose writes were lost to a crash, and backfill runs from before the audit. */
@@ -296,6 +328,10 @@ export class AgentJobsService extends BaseService {
     const settled = await this.inFlightWork.drain()
     if (!settled) logger.warn('Stopped with schedule work still in flight past the drain deadline')
   }
+
+  readonly isPaSchedulingEnabled = isPaSchedulingEnabled
+  readonly updateProjectPlanTimersTx = updateProjectPlanTimersTx
+  readonly syncRecoveredProjectPlans = syncRecoveredProjectPlans
 
   savePlan(origin: TrustedTurn, input: PlanInput): PlanCardData {
     this.assertHeartbeatAvailable()

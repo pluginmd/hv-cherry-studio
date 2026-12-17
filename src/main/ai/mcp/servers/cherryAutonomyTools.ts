@@ -31,6 +31,7 @@ import {
   CreateAssistantToolInputSchema,
   SelfUpdateToolInputSchema
 } from '@main/ai/agents/agentConfigToolSchemas'
+import { isActivePaInitialization } from '@main/ai/agents/paScheduleObservation'
 import { assertSessionAccess, ordinarySessionAccess } from '@main/ai/agentSession/paAccess'
 import {
   createAgentChannel,
@@ -50,7 +51,10 @@ import { findPersistedToolOutput } from '@main/ai/messages/persistedToolOutput'
 import { readConversation, type ReadConversationInput } from '@main/ai/messages/readConversation'
 import type { NotifyChannel } from '@main/ai/runtime/agentMcpServers'
 import { runtimeDriverRegistry } from '@main/ai/runtime/registry'
-import { READONLY_EVENT_TURN_BLOCK_REASON } from '@main/ai/toolApproval/readonlyEventPolicy'
+import {
+  PA_OBSERVATION_BLOCK_REASON,
+  READONLY_EVENT_TURN_BLOCK_REASON
+} from '@main/ai/toolApproval/readonlyEventPolicy'
 import { AgentConfigToolOutputSchema, AssistantCreateToolOutputSchema } from '@shared/ai/agentConfigToolOutput'
 import { isHeartbeatEnabled } from '@shared/ai/agentHeartbeat'
 import {
@@ -1056,6 +1060,7 @@ function assertCronMutationAuthorized(ctx: AutonomyToolsContext): void {
 }
 
 async function runCron(ctx: AutonomyToolsContext, args: CronInput): Promise<CallToolResult> {
+  if (isActivePaInitialization(ctx.sessionId)) throw new Error(PA_OBSERVATION_BLOCK_REASON)
   if (args.action !== 'list') assertCronMutationAuthorized(ctx)
   try {
     switch (args.action) {
@@ -1078,6 +1083,7 @@ async function runCron(ctx: AutonomyToolsContext, args: CronInput): Promise<Call
 }
 
 async function sendNotification(ctx: AutonomyToolsContext, args: NotifyInput): Promise<CallToolResult> {
+  if (isActivePaInitialization(ctx.sessionId)) throw new Error(PA_OBSERVATION_BLOCK_REASON)
   const message = args.message?.trim()
   const filePath = args.file_path?.trim()
   if (!message && !filePath) {

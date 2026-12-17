@@ -2371,9 +2371,31 @@ export class JobManager extends BaseService {
     }
   }
 
+  private ownedSchedulePowerSuspended = false
+
+  isOwnedScheduleArmed(id: string): boolean {
+    return this.scheduleDisposables.has(id)
+  }
+
+  setOwnedSchedulePowerSuspended(suspended: boolean): void {
+    this.ownedSchedulePowerSuspended = suspended
+    if (!suspended) return
+    for (const schedule of jobScheduleService.listEnabled()) {
+      if (!this.handlers.get(schedule.type)?.ownsScheduleFires?.(schedule)) continue
+      this.scheduleDisposables.get(schedule.id)?.dispose()
+      this.scheduleDisposables.delete(schedule.id)
+    }
+  }
+
   /** Recheck the due fire for one schedule already armed by this JobManager. */
   tryRegisterOwnedScheduleFireById(id: string, now = Date.now()): boolean {
-    if (this._isShuttingDown || this.isAutonomySuspended || !this.scheduleDisposables.has(id)) return false
+    if (
+      this._isShuttingDown ||
+      this.ownedSchedulePowerSuspended ||
+      this.isAutonomySuspended ||
+      !this.scheduleDisposables.has(id)
+    )
+      return false
     const snapshot = jobScheduleService.getById(id)
     if (!snapshot?.enabled || snapshot.trigger.kind === 'external' || snapshot.nextRun === null) return false
     if (Date.parse(snapshot.nextRun) > now) return false
@@ -2384,6 +2406,7 @@ export class JobManager extends BaseService {
   }
 
   private armOwnedSchedule(initial: JobScheduleSnapshot, handler: JobHandler): void {
+    if (this.ownedSchedulePowerSuspended) return
     const now = Date.now()
     const schedule = this.recoverOwnedSchedule(initial, handler, now)
     if (this._isShuttingDown || !schedule?.enabled || schedule.trigger.kind === 'external' || schedule.nextRun === null)
@@ -2426,10 +2449,11 @@ export class JobManager extends BaseService {
     handler: JobHandler,
     now: number
   ): JobScheduleSnapshot | null {
-    if (this._isShuttingDown || this.isAutonomySuspended) return snapshot
+    if (this._isShuttingDown || this.ownedSchedulePowerSuspended) return null
+    if (this.isAutonomySuspended) return snapshot
     const current = jobScheduleService.getById(snapshot.id)
-    if (current?.enabled && current.nextRun !== null && Date.parse(current.nextRun) < now) {
-      handler.recoverSchedule?.(current, now)
+    if (current?.enabled && handler.recoverSchedule) {
+      if (handler.recoverSchedule(current, now) === false) return null
       return jobScheduleService.getById(snapshot.id)
     }
     return current

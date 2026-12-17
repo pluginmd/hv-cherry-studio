@@ -38,9 +38,10 @@ import {
   type AgentTaskRunFreshReason,
   type AgentTaskRunRow,
   agentTaskRunTable,
-  type InsertAgentTaskRunRow
+  type InsertAgentTaskRunRow,
+  type ManagedPlanDelivery
 } from '@data/db/schemas/agentTaskRun'
-import { jobTable } from '@data/db/schemas/job'
+import { jobScheduleTable, jobTable } from '@data/db/schemas/job'
 import type { DbOrTx } from '@data/db/types'
 import { HEARTBEAT_PROMPT_SENTINEL } from '@data/services/agentTaskDefaults'
 import { jobService } from '@data/services/JobService'
@@ -273,7 +274,12 @@ export class AgentTaskRunService {
   recordManagedQueuedTx(
     tx: DbOrTx,
     facts: AgentTaskRunJobFacts,
-    plan: { revision: number; operation?: { id: string; kind: 'initialize' | 'manual' }; workRef?: string }
+    plan: {
+      revision: number
+      targetSessionId: string
+      operation?: { id: string; kind: 'initialize' | 'manual' }
+      workRef?: string
+    }
   ): void {
     tx.insert(agentTaskRunTable)
       .values({
@@ -283,9 +289,271 @@ export class AgentTaskRunService {
         planRevision: plan.revision,
         operationId: plan.operation?.id,
         operationKind: plan.operation?.kind,
+        targetSessionId: plan.targetSessionId,
         workRef: plan.workRef
       })
       .run()
+  }
+
+  acceptManagedHandoffTx(tx: DbOrTx, runId: string, now: number): boolean {
+    return (
+      tx
+        .update(agentTaskRunTable)
+        .set({ handoffAt: now })
+        .where(
+          and(
+            eq(agentTaskRunTable.id, runId),
+            isNotNull(agentTaskRunTable.planRevision),
+            eq(agentTaskRunTable.status, 'queued'),
+            isNull(agentTaskRunTable.handoffAt)
+          )
+        )
+        .run().changes === 1
+    )
+  }
+
+  listManagedRunsForTargetTx(tx: DbOrTx, sessionId: string, status: 'queued' | 'running'): AgentTaskRunRow[] {
+    return tx
+      .select()
+      .from(agentTaskRunTable)
+      .where(
+        and(
+          eq(agentTaskRunTable.targetSessionId, sessionId),
+          eq(agentTaskRunTable.status, status),
+          isNotNull(agentTaskRunTable.planRevision),
+          isNotNull(agentTaskRunTable.handoffAt)
+        )
+      )
+      .orderBy(asc(agentTaskRunTable.createdAt), asc(agentTaskRunTable.id))
+      .all()
+  }
+
+  listDueManagedSchedulesByTargetTx(tx: DbOrTx, sessionId: string, now: number) {
+    const schedule = jobScheduleTable
+    return tx
+      .select({ id: schedule.id, metadata: schedule.metadata, nextRun: schedule.nextRun })
+      .from(schedule)
+      .where(
+        and(
+          eq(schedule.type, AGENT_TASK_TYPE),
+          eq(schedule.enabled, true),
+          sql`${schedule.nextRun} <= ${now}`,
+          sql`json_extract(${schedule.metadata}, '$.paPlan.targetSessionId') = ${sessionId}`
+        )
+      )
+      .all()
+  }
+
+  listManagedRunTargetsTx(tx: DbOrTx): string[] {
+    return tx
+      .select({ sessionId: agentTaskRunTable.targetSessionId })
+      .from(agentTaskRunTable)
+      .where(
+        and(
+          inArray(agentTaskRunTable.status, ['queued', 'running']),
+          isNotNull(agentTaskRunTable.planRevision),
+          isNotNull(agentTaskRunTable.handoffAt)
+        )
+      )
+      .groupBy(agentTaskRunTable.targetSessionId)
+      .all()
+      .flatMap(({ sessionId }) => (sessionId ? [sessionId] : []))
+  }
+
+  getManagedTurnRunTx(tx: DbOrTx, sessionId: string, assistantMessageId: string): AgentTaskRunRow | null {
+    return (
+      tx
+        .select()
+        .from(agentTaskRunTable)
+        .where(
+          and(
+            eq(agentTaskRunTable.targetSessionId, sessionId),
+            eq(agentTaskRunTable.assistantMessageId, assistantMessageId),
+            isNotNull(agentTaskRunTable.planRevision)
+          )
+        )
+        .get() ?? null
+    )
+  }
+
+  hasRunningManagedPlanTx(tx: DbOrTx, taskId: string): boolean {
+    return !!tx
+      .select({ id: agentTaskRunTable.id })
+      .from(agentTaskRunTable)
+      .where(
+        and(
+          eq(agentTaskRunTable.taskId, taskId),
+          isNotNull(agentTaskRunTable.planRevision),
+          eq(agentTaskRunTable.status, 'running')
+        )
+      )
+      .get()
+  }
+
+  claimManagedRunTx(
+    tx: DbOrTx,
+    run: AgentTaskRunRow,
+    refs: { userMessageId: string; assistantMessageId: string },
+    now: number
+  ): boolean {
+    if (this.hasRunningManagedPlanTx(tx, run.taskId)) return false
+    return (
+      tx
+        .update(agentTaskRunTable)
+        .set({
+          status: 'running',
+          startedAt: now,
+          inputMessageId: refs.userMessageId,
+          assistantMessageId: refs.assistantMessageId
+        })
+        .where(
+          and(
+            eq(agentTaskRunTable.id, run.id),
+            eq(agentTaskRunTable.status, 'queued'),
+            isNotNull(agentTaskRunTable.handoffAt),
+            isNull(agentTaskRunTable.assistantMessageId)
+          )
+        )
+        .run().changes === 1
+    )
+  }
+
+  finishManagedRunTx(
+    tx: DbOrTx,
+    run: AgentTaskRunRow,
+    status: 'completed' | 'cancelled' | 'failed' | 'skipped' | 'interrupted',
+    reasonCode: string | null = null
+  ): boolean {
+    if (!['queued', 'running'].includes(run.status)) return false
+    return (
+      tx
+        .update(agentTaskRunTable)
+        .set({ status, reasonCode, finishedAt: Date.now() })
+        .where(
+          and(
+            eq(agentTaskRunTable.id, run.id),
+            eq(agentTaskRunTable.status, run.status),
+            isNotNull(agentTaskRunTable.planRevision)
+          )
+        )
+        .run().changes === 1
+    )
+  }
+
+  markManagedExecutionStartedTx(tx: DbOrTx, runId: string, now: number): void {
+    tx.update(agentTaskRunTable)
+      .set({ executionStartedAt: now })
+      .where(
+        and(
+          eq(agentTaskRunTable.id, runId),
+          eq(agentTaskRunTable.status, 'running'),
+          isNotNull(agentTaskRunTable.planRevision),
+          isNull(agentTaskRunTable.executionStartedAt)
+        )
+      )
+      .run()
+  }
+
+  requestManagedDeliveryTx(tx: DbOrTx, run: AgentTaskRunRow, delivery: ManagedPlanDelivery): boolean {
+    return (
+      tx
+        .update(agentTaskRunTable)
+        .set({ requestedDelivery: delivery })
+        .where(
+          and(
+            eq(agentTaskRunTable.id, run.id),
+            eq(agentTaskRunTable.status, 'running'),
+            isNotNull(agentTaskRunTable.planRevision),
+            isNull(agentTaskRunTable.requestedDelivery)
+          )
+        )
+        .run().changes === 1
+    )
+  }
+
+  writeManagedOutcomeTx(
+    tx: DbOrTx,
+    run: AgentTaskRunRow,
+    outcome: Pick<
+      InsertAgentTaskRunRow,
+      | 'status'
+      | 'reasonCode'
+      | 'reason'
+      | 'finishedAt'
+      | 'summary'
+      | 'resultRef'
+      | 'requestedDelivery'
+      | 'report'
+      | 'reportSessionId'
+      | 'observedAt'
+      | 'observationRef'
+    >
+  ): boolean {
+    if (run.planRevision === null) return false
+    return (
+      tx
+        .update(agentTaskRunTable)
+        .set(outcome)
+        .where(
+          and(
+            eq(agentTaskRunTable.id, run.id),
+            eq(agentTaskRunTable.status, run.status),
+            eq(agentTaskRunTable.planRevision, run.planRevision),
+            isNull(agentTaskRunTable.finishedAt)
+          )
+        )
+        .run().changes === 1
+    )
+  }
+
+  pendingManagedReportsTx(tx: DbOrTx, sessionId: string): AgentTaskRunRow[] {
+    return tx
+      .select()
+      .from(agentTaskRunTable)
+      .where(
+        and(
+          eq(agentTaskRunTable.reportSessionId, sessionId),
+          eq(agentTaskRunTable.status, 'completed'),
+          eq(agentTaskRunTable.report, 'pending'),
+          isNotNull(agentTaskRunTable.planRevision)
+        )
+      )
+      .orderBy(asc(agentTaskRunTable.finishedAt), asc(agentTaskRunTable.id))
+      .all()
+  }
+
+  pendingManagedReportTargetsTx(tx: DbOrTx): string[] {
+    return tx
+      .select({ sessionId: agentTaskRunTable.reportSessionId })
+      .from(agentTaskRunTable)
+      .where(
+        and(
+          eq(agentTaskRunTable.status, 'completed'),
+          eq(agentTaskRunTable.report, 'pending'),
+          isNotNull(agentTaskRunTable.planRevision),
+          isNotNull(agentTaskRunTable.reportSessionId)
+        )
+      )
+      .groupBy(agentTaskRunTable.reportSessionId)
+      .all()
+      .flatMap(({ sessionId }) => (sessionId ? [sessionId] : []))
+  }
+
+  markManagedReportPublishedTx(tx: DbOrTx, id: string, publicationId: string): boolean {
+    return (
+      tx
+        .update(agentTaskRunTable)
+        .set({ report: 'relayed', localPublicationId: publicationId })
+        .where(
+          and(
+            eq(agentTaskRunTable.id, id),
+            eq(agentTaskRunTable.report, 'pending'),
+            isNotNull(agentTaskRunTable.planRevision),
+            isNull(agentTaskRunTable.localPublicationId)
+          )
+        )
+        .run().changes === 1
+    )
   }
 
   /** Record an enqueued run. A job that already has a record keeps it. */
@@ -516,7 +784,15 @@ export class AgentTaskRunService {
             db
               .select({ id: agentTaskRunTable.id })
               .from(agentTaskRunTable)
-              .where(eq(agentTaskRunTable.runSessionId, agentSessionTable.id))
+              .where(
+                or(
+                  eq(agentTaskRunTable.runSessionId, agentSessionTable.id),
+                  and(
+                    isNotNull(agentTaskRunTable.planRevision),
+                    eq(agentTaskRunTable.targetSessionId, agentSessionTable.id)
+                  )
+                )
+              )
           ),
           options.afterSessionId ? gt(agentSessionTable.id, options.afterSessionId) : undefined
         )
@@ -538,6 +814,8 @@ export class AgentTaskRunService {
       .where(
         and(
           lt(agentTaskRunTable.scheduledAt, cutoffMs),
+          // Managed observations, admissions and duplicate prevention outlive ordinary audit retention.
+          isNull(agentTaskRunTable.planRevision),
           notExists(
             tx
               .select({ id: agentSessionTable.id })
@@ -685,6 +963,7 @@ export class AgentTaskRunService {
       .innerJoin(
         agentSessionTable,
         and(
+          isNull(agentTaskRunTable.planRevision),
           eq(agentSessionTable.id, agentTaskRunTable.runSessionId),
           eq(agentSessionTable.type, 'background'),
           isNull(agentSessionTable.deletedAt)
